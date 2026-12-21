@@ -46,6 +46,8 @@ WoW: Forever only lets addons destroy items right after you press a key, so XNSh
 | `/shards reset` | try the automatic mode again if you turned it off |
 | `/shards help` | list the commands |
 
+Only a plain `/shards` destroys a shard: anything after it that XNShards doesn't know just lists the commands.
+
 Settings are saved per account (`XNShardsDB`).
 
 ## Files

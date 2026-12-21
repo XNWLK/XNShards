@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.6
+
+- Fixed: a mistyped command (like `/shards status` or `/shards keep five`) destroyed a shard. Now only a plain
+  `/shards` destroys one; anything else it doesn't know just lists the commands.
+- Safer soul bag check: a bag the game doesn't report as a normal bag is now treated as a soul bag, so its shards are
+  kept.
+- Fixed: looting something while a shard was still being destroyed could make XNShards destroy one shard too many.
+- A `/shards` macro on a key no longer says it "couldn't destroy any" right after the key press destroyed one.
+
 ## v1.5
 
 - Shards in a soul bag are never destroyed now. The number you keep (2 by default) is for your other bags, on top of

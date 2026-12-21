@@ -25,7 +25,7 @@ local db
 local keyWatcher -- created further down
 local extraShards = 0 -- shards above db.keep, counted when the bags change
 local busy = false
-local pending = {} -- [item GUID] = true: delete sent, waiting for the bags to update
+local pending = {} -- [item GUID] = token: delete sent, kept until that shard is gone from the bags (or 3 s)
 local refused = false -- the game blocked a delete (ADDON_ACTION_BLOCKED)
 local destroyedByKeys = 0 -- shards destroyed by key presses since the last chat line
 
@@ -37,21 +37,38 @@ local function Plural(n)
 	return n .. " Soul Shard" .. (n == 1 and "" or "s")
 end
 
--- every bag slot holding a Soul Shard that XNShards may destroy: only the normal bags, unless
--- countSoulBags is on (then soul bags first, so the shards kept are the ones in them)
-local function ShardSlots()
+-- the item GUID in a bag slot, or nil
+local function SlotGUID(bag, slot)
+	local location = ItemLocation:CreateFromBagAndSlot(bag, slot)
+	if location and location:IsValid() and C_Item.DoesItemExist(location) then
+		return C_Item.GetItemGUID(location)
+	end
+end
+
+-- every bag slot holding a Soul Shard, split into soul bags and normal bags. Only a bag that says it
+-- is a normal bag (type 0) counts as one: a bag whose type is unknown (nil) is kept like a soul bag.
+-- The backpack (bag 0) is always a normal bag.
+local function AllShardSlots()
 	local soulBagSlots, otherSlots = {}, {}
 	for bag = FIRST_BAG, LAST_BAG do
 		local _, bagType = C_Container.GetContainerNumFreeSlots(bag)
-		local list = (bag ~= 0 and bagType and bagType ~= 0) and soulBagSlots or otherSlots
+		local list = (bag == 0 or bagType == 0) and otherSlots or soulBagSlots
 		for slot = 1, C_Container.GetContainerNumSlots(bag) do
 			if C_Container.GetContainerItemID(bag, slot) == SOUL_SHARD then
 				local info = C_Container.GetContainerItemInfo(bag, slot)
+				local okGUID, guid = pcall(SlotGUID, bag, slot)
 				table.insert(list, {bag = bag, slot = slot, count = info and info.stackCount or 1,
-					locked = info and info.isLocked})
+					locked = info and info.isLocked, guid = okGUID and guid or nil})
 			end
 		end
 	end
+	return soulBagSlots, otherSlots
+end
+
+-- every bag slot holding a Soul Shard that XNShards may destroy: only the normal bags, unless
+-- countSoulBags is on (then soul bags first, so the shards kept are the ones in them)
+local function ShardSlots()
+	local soulBagSlots, otherSlots = AllShardSlots()
 	if not (db and db.countSoulBags) then
 		return otherSlots
 	end
@@ -61,12 +78,38 @@ local function ShardSlots()
 	return soulBagSlots
 end
 
+-- shards XNShards may destroy, not counting the ones already being destroyed
 local function CountShards()
 	local total = 0
 	for _, entry in ipairs(ShardSlots()) do
-		total = total + entry.count
+		if not (entry.guid and pending[entry.guid]) then
+			total = total + entry.count
+		end
 	end
 	return total
+end
+
+-- forgets a delete once its shard is gone from the bags (not on just any bag update: after an
+-- unrelated one, a shard still on its way out would count as gone and one too many would go)
+local function ForgetGoneShards()
+	if not next(pending) then
+		return
+	end
+	local soulBagSlots, otherSlots = AllShardSlots()
+	local inBags = {}
+	for _, list in ipairs({soulBagSlots, otherSlots}) do
+		for _, entry in ipairs(list) do
+			if not entry.guid then
+				return -- can't tell which shard this is: keep waiting (the 3 s timeout still ends it)
+			end
+			inBags[entry.guid] = true
+		end
+	end
+	for guid in pairs(pending) do
+		if not inBags[guid] then
+			pending[guid] = nil
+		end
+	end
 end
 
 local function UpdateCount()
@@ -101,8 +144,13 @@ local function DeleteSlot(entry)
 	if not ok or refused then
 		return "blocked"
 	end
-	pending[guid] = true
-	C_Timer.After(3, function() pending[guid] = nil end) -- in case the bags never update
+	local token = {}
+	pending[guid] = token
+	C_Timer.After(3, function() -- in case the bags never update
+		if pending[guid] == token then
+			pending[guid] = nil
+		end
+	end)
 	return "deleted"
 end
 
@@ -160,6 +208,11 @@ local function RunNow()
 			(db.auto and "they go with your next key presses" or "type /shards again")) or (", keeping " .. db.keep)))
 	elseif blocked then
 		Print("the game refused to destroy the shard")
+	elseif next(pending) then
+		-- one is still on its way out (e.g. the key press of a /shards macro just destroyed it)
+		left = math.max(CountShards() - db.keep, 0)
+		Print("a Soul Shard is being destroyed" .. (left > 0 and (", " .. left .. " more: " ..
+			(db.auto and "they go with your next key presses" or "type /shards again")) or (", keeping " .. db.keep)))
 	elseif CountShards() <= db.keep then
 		Print("you have " .. Plural(CountShards()) .. (db.countSoulBags and "" or " outside your soul bag") ..
 			", nothing to destroy (keeping " .. db.keep .. ")")
@@ -223,7 +276,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
 		end
 		UpdateWatcher()
 	elseif event == "BAG_UPDATE_DELAYED" then
-		wipe(pending)
+		pcall(ForgetGoneShards)
 		UpdateCount()
 		UpdateWatcher()
 	elseif (event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN") and ... == "XNShards" then
@@ -237,11 +290,25 @@ frame:RegisterEvent("BAG_UPDATE_DELAYED")
 frame:RegisterEvent("ADDON_ACTION_BLOCKED")
 frame:RegisterEvent("ADDON_ACTION_FORBIDDEN")
 
+local function PrintHelp()
+	Print("/shards - destroy an extra shard now")
+	Print("/shards keep <number> - how many to keep (now " .. db.keep .. ")")
+	Print("/shards auto - destroy them on your next key press (now " .. (db.auto and "on" or "off") .. ")")
+	Print("/shards soulbag - let the keep number count your soul bag too (now " .. (db.countSoulBags and "on" or "off: soul bag never touched") .. ")")
+	Print("/shards reset - turn destroying on a key press back on after the game refused it")
+	Print("/shards help - this list")
+end
+
 SLASH_XNSHARDS1 = "/shards"
 SLASH_XNSHARDS2 = "/xnshards"
 SlashCmdList.XNSHARDS = function(input)
+	if not db then
+		return
+	end
 	local command, value = strsplit(" ", strtrim(input or ""):lower(), 2)
-	if command == "keep" and tonumber(value) then
+	if command == nil or command == "" then
+		RunNow() -- only a bare /shards destroys anything
+	elseif command == "keep" and tonumber(value) then
 		db.keep = math.max(0, math.floor(tonumber(value)))
 		UpdateCount()
 		UpdateWatcher()
@@ -262,12 +329,12 @@ SlashCmdList.XNSHARDS = function(input)
 		UpdateWatcher()
 		Print("destroying on your next key press: on again")
 	elseif command == "help" then
-		Print("/shards - destroy the extra shards now")
-		Print("/shards keep <number> - how many to keep (now " .. db.keep .. ")")
-		Print("/shards auto - destroy them on your next key press (now " .. (db.auto and "on" or "off") .. ")")
-		Print("/shards soulbag - let the keep number count your soul bag too (now " .. (db.countSoulBags and "on" or "off: soul bag never touched") .. ")")
-		Print("/shards reset - turn destroying on a key press back on after the game refused it")
+		PrintHelp()
+	elseif command == "keep" then
+		Print("/shards keep needs a number, like /shards keep 3 (nothing was destroyed)")
+		PrintHelp()
 	else
-		RunNow()
+		Print("unknown command \"" .. command .. "\" (nothing was destroyed)")
+		PrintHelp()
 	end
 end
