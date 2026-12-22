@@ -55,4 +55,10 @@ Settings are saved per account (`XNShardsDB`).
 - `XNShards/`: the addon (what goes in the zip)
 - `art/make-icon.js`: draws the icon (`art/icon-400.png`, `art/icon-512.png`)
 
+## License
+
+Copyright (c) 2026 XNWLK. This project is free software under the GNU General Public License, version 3 (GPL-3.0): you may
+use, change and share it, and a version you share must come under the same license, with its source code. The full text
+is in [LICENSE](LICENSE). It comes without any warranty.
+
 Made by Xn for WoW: Forever.
